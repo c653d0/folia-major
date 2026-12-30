@@ -6755,6 +6755,16 @@ export default {
     }
   },
   "remote": {
+    "lyricLayoutScroll": "Beralih ke lirik gulir multibaris",
+    "lyricLayoutDefault": "Kembali ke tata letak lirik bawaan",
+    "lyricScrollReset": "Kembali ke lirik saat ini",
+    "subLyricNone": "Sub-lirik: Mati (klik untuk terjemahan)",
+    "subLyricTranslation": "Sub-lirik: Terjemahan (klik untuk romanisasi)",
+    "subLyricRomanization": "Sub-lirik: Romanisasi (klik untuk mematikan)",
+    "subLyricBadgeTranslation": "T",
+    "subLyricBadgeRomanization": "R",
+    "fontSizeDecrease": "Perkecil ukuran lirik ({{size}}px)",
+    "fontSizeIncrease": "Perbesar ukuran lirik ({{size}}px)",
     "backgroundDefault": "Latar Belakang Bawaan",
     "backgroundCover": "Warna Sampul",
     "backgroundTransparent": "Transparan",

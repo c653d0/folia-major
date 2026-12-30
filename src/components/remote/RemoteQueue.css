@@ -1,14 +1,13 @@
 /* src/components/remote/RemoteQueue.css
-   The play queue the remote window grows to show (RemoteQueue). The block is the card in use's
-   width and column (420 px, 174 px from the card's left), 6 px below or above it; the window grew
-   by exactly its height plus that gap (useRemoteQueue.remoteQueueWantedHeight), so it fills what
-   the window gained. [data-queue] on the window says which side, and anchors the card to the other
-   edge (remote.css). Colours are the ink at some strength, on the paper of the background mode. */
+   The play queue for the remote window (RemoteQueue): either expanded below/above a compact card
+   (matching the card's width right of the 174 px sleeve strip, 6 px away from the card), or shown
+   inline inside a tall card without resizing the OS window. [data-queue] on the window says which
+   external side; [data-queue-inline] marks the inline overlay. */
 
 .remote-queue {
   position: absolute;
-  left: calc(50% - 123px);
-  width: 420px;
+  left: 178px;
+  right: 4px;
   display: flex;
   flex-direction: column;
   padding-bottom: 6px;
@@ -25,12 +24,12 @@
    longer or shorter queue smoothly (useRemoteQueue sizes the window around that); above, the
    window's top edge moves and the page is faded out meanwhile, so it just takes the new height. */
 .remote-window[data-queue='down'] .remote-queue {
-  top: 186px;
+  top: calc(var(--remote-locked-card-height, 176px) + 10px);
   transition: height 220ms var(--remote-settle);
 }
 
 .remote-window[data-queue='up'] .remote-queue {
-  bottom: 186px;
+  bottom: calc(var(--remote-locked-card-height, 176px) + 10px);
 }
 
 .remote-window[data-bg='default'][data-theme='light'] .remote-queue {
@@ -45,6 +44,24 @@
 /* Transparent: the same dark base the card in use gets (.remote-glass). */
 .remote-window[data-bg='transparent'] .remote-queue {
   background: rgba(13, 13, 17, 0.8);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+
+/* Inline inside a tall card: declared after theme rules so its subtle surface wins in all modes. */
+.remote-window .remote-queue.remote-queue--inline {
+  left: 10px;
+  right: 10px;
+  top: 40px;
+  bottom: 54px;
+  z-index: 2;
+  padding-bottom: 4px;
+  border-radius: 12px;
+  background: rgba(var(--remote-ink), 0.04);
+  box-shadow: inset 0 0 0 1px rgba(var(--remote-ink), 0.07);
+}
+
+.remote-window[data-bg='transparent'] .remote-queue.remote-queue--inline {
+  background: rgba(13, 13, 17, 0.55);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
 }
 

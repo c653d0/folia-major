@@ -6757,6 +6757,16 @@ export default {
     }
   },
   "remote": {
+    "lyricLayoutScroll": "Chuyển sang lời cuộn nhiều dòng",
+    "lyricLayoutDefault": "Quay lại bố cục lời mặc định",
+    "lyricScrollReset": "Quay lại lời đang phát",
+    "subLyricNone": "Lời phụ: Tắt (nhấn để xem bản dịch)",
+    "subLyricTranslation": "Lời phụ: Bản dịch (nhấn để xem phiên âm)",
+    "subLyricRomanization": "Lời phụ: Phiên âm (nhấn để tắt)",
+    "subLyricBadgeTranslation": "D",
+    "subLyricBadgeRomanization": "P",
+    "fontSizeDecrease": "Giảm cỡ chữ lời ({{size}}px)",
+    "fontSizeIncrease": "Tăng cỡ chữ lời ({{size}}px)",
     "backgroundDefault": "Hình nền mặc định",
     "backgroundCover": "Màu bìa",
     "backgroundTransparent": "Trong suốt",

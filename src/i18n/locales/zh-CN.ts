@@ -6755,6 +6755,16 @@ export default {
     }
   },
   "remote": {
+    "lyricLayoutScroll": "切换为多句滚动歌词",
+    "lyricLayoutDefault": "切回默认歌词排版",
+    "lyricScrollReset": "回到当前歌词",
+    "subLyricNone": "副歌词：关闭（点击切换为翻译）",
+    "subLyricTranslation": "副歌词：翻译（点击切换为罗马音）",
+    "subLyricRomanization": "副歌词：罗马音（点击关闭）",
+    "subLyricBadgeTranslation": "译",
+    "subLyricBadgeRomanization": "音",
+    "fontSizeDecrease": "缩小歌词字号（当前 {{size}}px）",
+    "fontSizeIncrease": "放大歌词字号（当前 {{size}}px）",
     "backgroundDefault": "默认背景",
     "backgroundCover": "封面色彩",
     "backgroundTransparent": "透明背景",

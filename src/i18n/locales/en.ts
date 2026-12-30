@@ -6757,6 +6757,16 @@ export default {
     }
   },
   "remote": {
+    "lyricLayoutScroll": "Switch to scrolling multi-line lyrics",
+    "lyricLayoutDefault": "Switch back to default lyric layout",
+    "lyricScrollReset": "Back to current lyric",
+    "subLyricNone": "Sub-lyrics: Off (click for translation)",
+    "subLyricTranslation": "Sub-lyrics: Translation (click for romanization)",
+    "subLyricRomanization": "Sub-lyrics: Romanization (click to turn off)",
+    "subLyricBadgeTranslation": "T",
+    "subLyricBadgeRomanization": "R",
+    "fontSizeDecrease": "Decrease lyric size ({{size}}px)",
+    "fontSizeIncrease": "Increase lyric size ({{size}}px)",
     "backgroundDefault": "Default Background",
     "backgroundCover": "Cover Colors",
     "backgroundTransparent": "Transparent",

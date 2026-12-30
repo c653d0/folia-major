@@ -36,6 +36,7 @@ const {
   REMOTE_CONTROL_EXPAND_COVER_SETTING_KEY,
   REMOTE_CONTROL_TEXT_SHADE_SETTING_KEY,
   REMOTE_CONTROL_WINDOW_POSITION_SETTING_KEY,
+  REMOTE_CONTROL_WINDOW_SIZE_SETTING_KEY,
   readRemoteControlWindowSettings,
   shouldShowRemoteUnlockTrayItem,
   applyRemoteControlMouseIgnore,
@@ -47,6 +48,7 @@ const {
   isPointOverRemoteControlStrip,
   clampRemoteControlWindowX,
   resolveRemoteControlWindowPosition,
+  resolveRemoteControlWindowSize,
   getRemoteControlQueueExpansion,
   getRemoteControlWindowBounds,
   getRemoteControlCardPosition,
@@ -5569,10 +5571,7 @@ function keepRemoteControlCoverOnScreen(win, event, newBounds) {
   if (x !== newBounds.x) {
     // Windows then keeps the window where this puts it, and the drag slides along the edge.
     event.preventDefault();
-    // setBounds rather than setPosition: this window's size is fixed (resizable: false, min ===
-    // max; only showing the queue changes it). Stating it on every move keeps the window the size
-    // the page is laid out to, instead of leaving the platform to re-derive it.
-    const { width, height } = getRemoteControlWindowBounds(newBounds, remoteControlQueueExpansion);
+    const { width, height } = getRemoteControlWindowBounds(newBounds, remoteControlQueueExpansion, remoteControlBaseSize);
     win.setBounds({ x, y: newBounds.y, width, height });
   }
 }
@@ -5587,7 +5586,7 @@ function bringRemoteControlCoverOnScreen(win) {
   const bounds = win.getBounds();
   const x = clampRemoteControlWindowX(bounds, screen.getAllDisplays().map(display => display.bounds), true);
   if (x !== bounds.x) {
-    const { width, height } = getRemoteControlWindowBounds(bounds, remoteControlQueueExpansion);
+    const { width, height } = getRemoteControlWindowBounds(bounds, remoteControlQueueExpansion, remoteControlBaseSize);
     win.setBounds({ x, y: bounds.y, width, height });
   }
 }
@@ -5597,17 +5596,21 @@ function bringRemoteControlCoverOnScreen(win) {
 // While shown it keeps that side; a queue that gets longer or shorter only changes the height.
 // What is remembered as the window's spot is always the card's (getRemoteControlCardPosition).
 let remoteControlQueueExpansion = null;
+let remoteControlBaseSize = { width: REMOTE_CONTROL_WINDOW_WIDTH, height: REMOTE_CONTROL_WINDOW_HEIGHT };
+let isProgrammaticRemoteResize = false;
+let programmaticRemoteResizeTimer = null;
+
+function markProgrammaticRemoteResize() {
+  isProgrammaticRemoteResize = true;
+  clearTimeout(programmaticRemoteResizeTimer);
+  programmaticRemoteResizeTimer = setTimeout(() => {
+    isProgrammaticRemoteResize = false;
+    programmaticRemoteResizeTimer = null;
+  }, 180);
+}
 
 function resizeRemoteControlWindow(win, bounds) {
-  const current = win.getBounds();
-  // min === max: open the limit on the side the window moves to first, or the platform clamps it.
-  if (bounds.height >= current.height) {
-    win.setMaximumSize(bounds.width, bounds.height);
-    win.setMinimumSize(bounds.width, bounds.height);
-  } else {
-    win.setMinimumSize(bounds.width, bounds.height);
-    win.setMaximumSize(bounds.width, bounds.height);
-  }
+  markProgrammaticRemoteResize();
   win.setBounds(bounds);
 }
 
@@ -5623,7 +5626,7 @@ function setRemoteControlQueueExpansion(win, wantedHeight, { preview = false, di
   }
 
   const card = getRemoteControlCardPosition(win.getBounds(), remoteControlQueueExpansion);
-  const cardBounds = getRemoteControlWindowBounds(card, null);
+  const cardBounds = getRemoteControlWindowBounds(card, null, remoteControlBaseSize);
   const next = Number.isFinite(wantedHeight) && wantedHeight > 0
     ? getRemoteControlQueueExpansion(
       cardBounds,
@@ -5639,7 +5642,18 @@ function setRemoteControlQueueExpansion(win, wantedHeight, { preview = false, di
     console.info('[RemoteControl] Queue', next ? `shown ${next.direction}, ${next.height} px` : 'hidden');
   }
   remoteControlQueueExpansion = next;
-  resizeRemoteControlWindow(win, getRemoteControlWindowBounds(card, next));
+  // Ensure the window is resizable before programmatic setBounds (X11/GTK WMs ignore setBounds on non-resizable windows).
+  win.setResizable(true);
+  resizeRemoteControlWindow(win, getRemoteControlWindowBounds(card, next, remoteControlBaseSize));
+  if (next) {
+    win.setResizable(false);
+  } else {
+    try {
+      win.setMaximizable(false);
+    } catch {
+      // Ignore platforms that do not expose maximizable toggling.
+    }
+  }
   return next;
 }
 
@@ -5661,12 +5675,21 @@ function ensureWallpaperLayerHeldByMainWindow() {
 // no longer there (monitor unplugged, resolution changed) falls back to the centred default: what is
 // drawn (the whole window, or only the card in use with the cover collapsed) has to fit inside one
 // display's work area, so it never opens off-screen or under the taskbar.
-function getRestoredRemoteControlWindowPosition() {
+function getRestoredRemoteControlWindowPosition(size) {
   const saved = store.get(REMOTE_CONTROL_WINDOW_POSITION_SETTING_KEY);
   return resolveRemoteControlWindowPosition(
     saved,
     screen.getAllDisplays().map(display => display.workArea),
     remoteControlExpandCoverEnabled,
+    size,
+  );
+}
+
+function getRestoredRemoteControlWindowSize() {
+  const saved = store.get(REMOTE_CONTROL_WINDOW_SIZE_SETTING_KEY);
+  return resolveRemoteControlWindowSize(
+    saved,
+    screen.getAllDisplays().map(display => display.workArea),
   );
 }
 
@@ -5685,20 +5708,23 @@ function createRemoteControlWindow() {
 
   ensureWallpaperLayerHeldByMainWindow();
 
-  // Only resized to show the play queue: the idle look and the card in use are both drawn in this size.
   const workArea = screen.getPrimaryDisplay().workArea;
-  const position = getRestoredRemoteControlWindowPosition()
-    ?? getInitialRemoteControlWindowPosition(workArea);
+  const restoredSize = getRestoredRemoteControlWindowSize();
+  const restoredPosition = getRestoredRemoteControlWindowPosition(restoredSize);
+  const initialSize = restoredPosition
+    ? restoredSize
+    : resolveRemoteControlWindowSize(restoredSize, [workArea]);
+  remoteControlBaseSize = initialSize;
+  const position = restoredPosition
+    ?? getInitialRemoteControlWindowPosition(workArea, initialSize);
   const win = new BrowserWindow({
     modal: false,
     x: position.x,
     y: position.y,
-    width: REMOTE_CONTROL_WINDOW_WIDTH,
-    height: REMOTE_CONTROL_WINDOW_HEIGHT,
+    width: initialSize.width,
+    height: initialSize.height,
     minWidth: REMOTE_CONTROL_WINDOW_WIDTH,
     minHeight: REMOTE_CONTROL_WINDOW_HEIGHT,
-    maxWidth: REMOTE_CONTROL_WINDOW_WIDTH,
-    maxHeight: REMOTE_CONTROL_WINDOW_HEIGHT,
     frame: false,
     transparent: true,
     hasShadow: false,
@@ -5706,7 +5732,7 @@ function createRemoteControlWindow() {
     title: REMOTE_CONTROL_WINDOW_TITLE,
     name: 'folia-remote',
     autoHideMenuBar: true,
-    resizable: false,
+    resizable: true,
     minimizable: true,
     maximizable: false,
     alwaysOnTop: remoteControlAlwaysOnTop,
@@ -5748,18 +5774,37 @@ function createRemoteControlWindow() {
     clearTimeout(remoteControlPositionSaveTimer);
     remoteControlPositionSaveTimer = null;
   };
-  const persistRemoteControlPosition = () => {
+  const persistRemoteControlBounds = () => {
     clearRemoteControlPositionSaveTimer();
     if (!win.isDestroyed()) {
-      const { x, y } = getRemoteControlCardPosition(win.getBounds(), remoteControlQueueExpansion);
+      const bounds = win.getBounds();
+      const { x, y } = getRemoteControlCardPosition(bounds, remoteControlQueueExpansion);
       store.set(REMOTE_CONTROL_WINDOW_POSITION_SETTING_KEY, { x, y });
+      if (!remoteControlQueueExpansion && !isProgrammaticRemoteResize) {
+        remoteControlBaseSize = {
+          width: Math.max(REMOTE_CONTROL_WINDOW_WIDTH, bounds.width),
+          height: Math.max(REMOTE_CONTROL_WINDOW_HEIGHT, bounds.height),
+        };
+      }
+      store.set(REMOTE_CONTROL_WINDOW_SIZE_SETTING_KEY, remoteControlBaseSize);
     }
   };
-  win.on('moved', () => {
+  const schedulePersistRemoteControlBounds = () => {
     clearRemoteControlPositionSaveTimer();
-    remoteControlPositionSaveTimer = setTimeout(persistRemoteControlPosition, WINDOW_STATE_SAVE_DEBOUNCE_MS);
+    remoteControlPositionSaveTimer = setTimeout(persistRemoteControlBounds, WINDOW_STATE_SAVE_DEBOUNCE_MS);
+  };
+  win.on('moved', schedulePersistRemoteControlBounds);
+  win.on('resize', () => {
+    if (!win.isDestroyed() && !remoteControlQueueExpansion && !isProgrammaticRemoteResize) {
+      const bounds = win.getBounds();
+      remoteControlBaseSize = {
+        width: Math.max(REMOTE_CONTROL_WINDOW_WIDTH, bounds.width),
+        height: Math.max(REMOTE_CONTROL_WINDOW_HEIGHT, bounds.height),
+      };
+      schedulePersistRemoteControlBounds();
+    }
   });
-  win.on('close', persistRemoteControlPosition);
+  win.on('close', persistRemoteControlBounds);
   applyRemoteControlAlwaysOnTop(win);
   syncRemoteControlMouseIgnore();
   loadAppEntry(win, { remote: '1' });
@@ -5775,6 +5820,9 @@ function createRemoteControlWindow() {
 
   win.on('closed', () => {
     clearRemoteControlPositionSaveTimer();
+    clearTimeout(programmaticRemoteResizeTimer);
+    programmaticRemoteResizeTimer = null;
+    isProgrammaticRemoteResize = false;
     if (remoteControlWindow === win) {
       remoteControlWindow = null;
       remoteControlQueueExpansion = null;

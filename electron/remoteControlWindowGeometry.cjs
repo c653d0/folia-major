@@ -3,36 +3,93 @@
 // may be dragged, and whether a remembered spot still fits. Pure: screen positions in, screen
 // positions out.
 
-// The window is one size, except while it shows the play queue (getRemoteControlQueueExpansion):
-// then it grows down or up by the queue's height. 4 px of room around a 594 x 176 card. The card in use is the
-// right 420 of it; the 174 to its left hold the large cover of the idle look and are empty in use
-// (and always, with the switch "expand cover" off).
+// The window is resizable from its minimum size (602 x 184), and grows further while showing the
+// play queue (getRemoteControlQueueExpansion). 4 px of room surrounds the card on every side. The
+// card in use starts 174 px from the card's left edge; those 174 px hold the large cover of the
+// idle look and are empty in use (and always, with the switch "expand cover" off).
 // The page lays itself out to the same numbers (src/components/remote/remote.css).
 const REMOTE_CONTROL_WINDOW_WIDTH = 602;
 const REMOTE_CONTROL_WINDOW_HEIGHT = 184;
-const REMOTE_CONTROL_CARD_WIDTH = 594;
+const REMOTE_CONTROL_CARD_MARGIN = 4;
 const REMOTE_CONTROL_SLEEVE_WIDTH = 174;
 /** The window before it grew to the left. Electron centred it on the primary screen. */
 const LEGACY_REMOTE_CONTROL_WINDOW_WIDTH = 428;
 
-/** Where the window opens: the card in use exactly where the old, narrower window put it. */
-function getInitialRemoteControlWindowPosition(workArea) {
-  const legacyX = workArea.x + Math.floor((workArea.width - LEGACY_REMOTE_CONTROL_WINDOW_WIDTH) / 2);
+/**
+ * Where the window opens: centred on `workArea` for `size` (matching the legacy 428-wide card position at default size).
+ * @param {{ x: number, y: number, width: number, height: number }} workArea
+ * @param {{ width: number, height: number } | null} [size]
+ */
+function getInitialRemoteControlWindowPosition(workArea, size = null) {
+  const width = size && Number.isFinite(size.width)
+    ? Math.max(REMOTE_CONTROL_WINDOW_WIDTH, Math.round(size.width))
+    : REMOTE_CONTROL_WINDOW_WIDTH;
+  const height = size && Number.isFinite(size.height)
+    ? Math.max(REMOTE_CONTROL_WINDOW_HEIGHT, Math.round(size.height))
+    : REMOTE_CONTROL_WINDOW_HEIGHT;
+  if (width === REMOTE_CONTROL_WINDOW_WIDTH && height === REMOTE_CONTROL_WINDOW_HEIGHT) {
+    const legacyX = workArea.x + Math.floor((workArea.width - LEGACY_REMOTE_CONTROL_WINDOW_WIDTH) / 2);
+    return {
+      x: Math.max(workArea.x, legacyX - REMOTE_CONTROL_SLEEVE_WIDTH),
+      y: workArea.y + Math.floor((workArea.height - REMOTE_CONTROL_WINDOW_HEIGHT) / 2),
+    };
+  }
+  const clampedWidth = Math.min(width, workArea.width);
+  const clampedHeight = Math.min(height, workArea.height);
+  const x = workArea.x + Math.floor((workArea.width - clampedWidth) / 2);
+  const y = workArea.y + Math.floor((workArea.height - clampedHeight) / 2);
   return {
-    x: Math.max(workArea.x, legacyX - REMOTE_CONTROL_SLEEVE_WIDTH),
-    y: workArea.y + Math.floor((workArea.height - REMOTE_CONTROL_WINDOW_HEIGHT) / 2),
+    x: Math.max(workArea.x, Math.min(x, workArea.x + workArea.width - clampedWidth)),
+    y: Math.max(workArea.y, Math.min(y, workArea.y + workArea.height - clampedHeight)),
   };
 }
 
 /** How wide the part of the window left of the card in use is. */
-function getRemoteControlStripWidth(bounds) {
-  // The card is centred in the window, so a window manager that sizes the window differently moves it.
-  return Math.floor((bounds.width - REMOTE_CONTROL_CARD_WIDTH) / 2) + REMOTE_CONTROL_SLEEVE_WIDTH;
+function getRemoteControlStripWidth() {
+  // The card fills the window with a 4 px margin, so the sleeve strip is always 4 + 174 px wide.
+  return REMOTE_CONTROL_CARD_MARGIN + REMOTE_CONTROL_SLEEVE_WIDTH;
+}
+
+/** Clamps a saved window size to at least the minimum size and able to fit inside at least one screen's work area. */
+function resolveRemoteControlWindowSize(saved, workAreas) {
+  const defaultSize = { width: REMOTE_CONTROL_WINDOW_WIDTH, height: REMOTE_CONTROL_WINDOW_HEIGHT };
+  if (!saved || typeof saved !== 'object' || !Number.isFinite(saved.width) || !Number.isFinite(saved.height)) {
+    return defaultSize;
+  }
+
+  const width = Math.max(REMOTE_CONTROL_WINDOW_WIDTH, Math.round(saved.width));
+  const height = Math.max(REMOTE_CONTROL_WINDOW_HEIGHT, Math.round(saved.height));
+  if (!Array.isArray(workAreas) || workAreas.length === 0) {
+    return { width, height };
+  }
+
+  // Keep the saved size intact if at least one screen's work area can hold both dimensions.
+  if (workAreas.some(area => width <= area.width && height <= area.height)) {
+    return { width, height };
+  }
+
+  // Otherwise clamp to the single screen that retains the largest area, never mixing max width/height across screens.
+  let best = defaultSize;
+  let bestArea = -1;
+  for (const area of workAreas) {
+    const candidateW = area.width >= REMOTE_CONTROL_WINDOW_WIDTH
+      ? Math.min(width, area.width)
+      : REMOTE_CONTROL_WINDOW_WIDTH;
+    const candidateH = area.height >= REMOTE_CONTROL_WINDOW_HEIGHT
+      ? Math.min(height, area.height)
+      : REMOTE_CONTROL_WINDOW_HEIGHT;
+    const candidateArea = candidateW * candidateH;
+    if (candidateArea > bestArea) {
+      bestArea = candidateArea;
+      best = { width: candidateW, height: candidateH };
+    }
+  }
+  return best;
 }
 
 /** Whether a screen point is over the part of the window left of the card in use. */
 function isPointOverRemoteControlStrip(bounds, point) {
-  const stripRight = bounds.x + getRemoteControlStripWidth(bounds);
+  const stripRight = bounds.x + getRemoteControlStripWidth();
   return point.x >= bounds.x
     && point.x < stripRight
     && point.y >= bounds.y
@@ -56,7 +113,7 @@ const overlapArea = (a, b) => (
  * drawn it is pushed back to that edge.
  */
 function clampRemoteControlWindowX(bounds, screenBounds, expandCover = true) {
-  const inset = expandCover ? 0 : getRemoteControlStripWidth(bounds);
+  const inset = expandCover ? 0 : getRemoteControlStripWidth();
   const drawn = { x: bounds.x + inset, y: bounds.y, width: bounds.width - inset, height: bounds.height };
   const leftEdge = { x: drawn.x, y: drawn.y + Math.floor(drawn.height / 2) };
   if (screenBounds.some(area => containsPoint(area, leftEdge))) {
@@ -82,14 +139,16 @@ function clampRemoteControlWindowX(bounds, screenBounds, expandCover = true) {
  * longer exists (monitor unplugged, resolution changed) and the caller falls back to the centred
  * default. Returns null for an invalid or absent saved position.
  */
-function resolveRemoteControlWindowPosition(saved, workAreas, expandCover = true) {
+function resolveRemoteControlWindowPosition(saved, workAreas, expandCover = true, size = null) {
   if (!saved || typeof saved !== 'object' || !Number.isFinite(saved.x) || !Number.isFinite(saved.y)
     || !Array.isArray(workAreas)) {
     return null;
   }
 
-  const bounds = { x: saved.x, y: saved.y, width: REMOTE_CONTROL_WINDOW_WIDTH, height: REMOTE_CONTROL_WINDOW_HEIGHT };
-  const inset = expandCover ? 0 : getRemoteControlStripWidth(bounds);
+  const width = size && Number.isFinite(size.width) ? Math.max(REMOTE_CONTROL_WINDOW_WIDTH, Math.round(size.width)) : REMOTE_CONTROL_WINDOW_WIDTH;
+  const height = size && Number.isFinite(size.height) ? Math.max(REMOTE_CONTROL_WINDOW_HEIGHT, Math.round(size.height)) : REMOTE_CONTROL_WINDOW_HEIGHT;
+  const bounds = { x: saved.x, y: saved.y, width, height };
+  const inset = expandCover ? 0 : getRemoteControlStripWidth();
   const drawn = { x: bounds.x + inset, y: bounds.y, width: bounds.width - inset, height: bounds.height };
   const fitsOnSomeScreen = workAreas.some(area => (
     drawn.x >= area.x
@@ -145,11 +204,18 @@ function getRemoteControlQueueExpansion(bounds, workArea, wantedHeight, preferre
  * The window's bounds with the queue shown (`expansion`) or not (null), from where the card sits.
  * @param {{ x: number, y: number }} cardPosition
  * @param {RemoteControlQueueExpansion | null} expansion
+ * @param {{ width: number, height: number } | null} [baseSize]
  */
-function getRemoteControlWindowBounds(cardPosition, expansion) {
-  const height = REMOTE_CONTROL_WINDOW_HEIGHT + (expansion ? expansion.height : 0);
+function getRemoteControlWindowBounds(cardPosition, expansion, baseSize = null) {
+  const baseWidth = baseSize && Number.isFinite(baseSize.width)
+    ? Math.max(REMOTE_CONTROL_WINDOW_WIDTH, Math.round(baseSize.width))
+    : REMOTE_CONTROL_WINDOW_WIDTH;
+  const baseHeight = baseSize && Number.isFinite(baseSize.height)
+    ? Math.max(REMOTE_CONTROL_WINDOW_HEIGHT, Math.round(baseSize.height))
+    : REMOTE_CONTROL_WINDOW_HEIGHT;
+  const height = baseHeight + (expansion ? expansion.height : 0);
   const y = expansion && expansion.direction === 'up' ? cardPosition.y - expansion.height : cardPosition.y;
-  return { x: cardPosition.x, y, width: REMOTE_CONTROL_WINDOW_WIDTH, height };
+  return { x: cardPosition.x, y, width: baseWidth, height };
 }
 
 /**
@@ -174,4 +240,5 @@ module.exports = {
   isPointOverRemoteControlStrip,
   clampRemoteControlWindowX,
   resolveRemoteControlWindowPosition,
+  resolveRemoteControlWindowSize,
 };

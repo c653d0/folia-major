@@ -33,10 +33,12 @@ const queueClip = (direction: RemoteQueueExpansion['direction'], shut: number) =
 };
 
 type RemoteQueueProps = {
-    /** Which side of the card it hangs off. */
-    direction: RemoteQueueExpansion['direction'];
-    /** The block's height in px. */
-    height: number;
+    /** Which side of the card it hangs off (ignored when `inline` is true). */
+    direction?: RemoteQueueExpansion['direction'];
+    /** The block's height in px (ignored when `inline` is true). */
+    height?: number;
+    /** Render inside a tall card instead of expanding the OS window. */
+    inline?: boolean;
     items: readonly RemoteQueueItem[];
     currentKey: string | null;
     playingKey: string | null;
@@ -48,8 +50,9 @@ type RemoteQueueProps = {
 };
 
 const RemoteQueue: React.FC<RemoteQueueProps> = ({
-    direction,
-    height,
+    direction = 'down',
+    height = 0,
+    inline = false,
     items,
     currentKey,
     playingKey,
@@ -165,26 +168,32 @@ const RemoteQueue: React.FC<RemoteQueueProps> = ({
 
     return (
         <motion.section
-            className="remote-queue"
+            className={inline ? 'remote-queue remote-queue--inline' : 'remote-queue'}
             aria-label={t('remote.queue')}
-            style={{ ...REMOTE_NO_DRAG_STYLE, height }}
-            initial={reduceMotion
-                ? { opacity: 0 }
-                : { opacity: 0.4, clipPath: queueClip(direction, height), y: direction === 'down' ? -8 : 8 }}
-            animate={{
-                opacity: 1,
-                clipPath: queueClip(direction, 0),
-                y: 0,
-                transition: { duration: reduceMotion ? 0 : REMOTE_QUEUE_UNFOLD_MS / 1000, ease: UNFOLD_EASE },
-            }}
-            exit={reduceMotion
-                ? { opacity: 0, transition: { duration: 0 } }
+            style={inline ? REMOTE_NO_DRAG_STYLE : { ...REMOTE_NO_DRAG_STYLE, height }}
+            initial={inline
+                ? { opacity: 0, y: reduceMotion ? 0 : 6 }
+                : reduceMotion
+                    ? { opacity: 0 }
+                    : { opacity: 0.4, clipPath: queueClip(direction, height), y: direction === 'down' ? -8 : 8 }}
+            animate={inline
+                ? { opacity: 1, y: 0, transition: { duration: reduceMotion ? 0 : 0.18, ease: 'easeOut' } }
                 : {
-                    opacity: 0,
-                    clipPath: queueClip(direction, height),
-                    y: direction === 'down' ? -6 : 6,
-                    transition: { duration: REMOTE_QUEUE_FOLD_MS / 1000, ease: FOLD_EASE },
+                    opacity: 1,
+                    clipPath: queueClip(direction, 0),
+                    y: 0,
+                    transition: { duration: reduceMotion ? 0 : REMOTE_QUEUE_UNFOLD_MS / 1000, ease: UNFOLD_EASE },
                 }}
+            exit={inline
+                ? { opacity: 0, y: reduceMotion ? 0 : 6, transition: { duration: reduceMotion ? 0 : 0.14, ease: 'easeIn' } }
+                : reduceMotion
+                    ? { opacity: 0, transition: { duration: 0 } }
+                    : {
+                        opacity: 0,
+                        clipPath: queueClip(direction, height),
+                        y: direction === 'down' ? -6 : 6,
+                        transition: { duration: REMOTE_QUEUE_FOLD_MS / 1000, ease: FOLD_EASE },
+                    }}
         >
             <label className="remote-queue-search">
                 <Search size={13} aria-hidden="true" />

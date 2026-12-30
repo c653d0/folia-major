@@ -26,6 +26,8 @@ const QUEUE_RESIZE_MS = 220;
 const SHIFT_FADE_MS = 90;
 /** The window's height without the queue (electron/remoteControlWindowGeometry.cjs). */
 const REMOTE_WINDOW_HEIGHT = 184;
+/** When the window is at least this tall, show the queue inline inside the card instead of resizing the OS window. */
+export const REMOTE_QUEUE_INLINE_MIN_HEIGHT = 280;
 
 export const REMOTE_QUEUE_ROW_HEIGHT = 36;
 export const REMOTE_QUEUE_MAX_VISIBLE_ROWS = 8;
@@ -54,10 +56,14 @@ export type RemoteQueueState = {
     isOpen: boolean;
     /** The side the card is anchored to: set before the window grows, cleared after it shrinks. */
     direction: RemoteQueueExpansion['direction'] | null;
-    /** The list is drawn: open, and the window has grown. */
+    /** The list is drawn: open, and the window has grown (or inline inside a tall card). */
     isShown: boolean;
+    /** True when the queue renders inline inside the card without resizing the OS window. */
+    isInline: boolean;
     /** The list block's height in px: what the window grew by, less the gap to the card. */
     panelHeight: number;
+    /** Fixed card height (px) held from before the window grows until after it shrinks back. */
+    lockedCardHeight: number | null;
     /** The page is faded out while the window's top edge moves. */
     isShifting: boolean;
     query: string;
@@ -95,6 +101,14 @@ export const useRemoteQueue = ({ queueLength, pointerInside, isDisplayOnly, isSh
     const [requested, setRequested] = useState(false);
     const [query, setQuery] = useState('');
     const [direction, setDirection] = useState<RemoteQueueExpansion['direction'] | null>(null);
+    const [isInline, setIsInlineState] = useState(false);
+    const inlineRef = useRef(false);
+    const setIsInline = useCallback((next: boolean) => {
+        inlineRef.current = next;
+        setIsInlineState(next);
+    }, []);
+    const [lockedCardHeight, setLockedCardHeight] = useState<number | null>(null);
+    const lockedBaseHeightRef = useRef<number | null>(null);
     const [expansion, setExpansionState] = useState<RemoteQueueExpansion | null>(null);
     const expansionRef = useRef(expansion);
     const setExpansion = useCallback((next: RemoteQueueExpansion | null) => {
@@ -123,6 +137,20 @@ export const useRemoteQueue = ({ queueLength, pointerInside, isDisplayOnly, isSh
         }
     }, [isDisplayOnly]);
 
+    // Close the inline queue if the user resizes the window below the inline height threshold.
+    useEffect(() => {
+        if (!isInline) {
+            return undefined;
+        }
+        const onResize = () => {
+            if (window.innerHeight < REMOTE_QUEUE_INLINE_MIN_HEIGHT) {
+                setRequested(false);
+            }
+        };
+        window.addEventListener('resize', onResize);
+        return () => window.removeEventListener('resize', onResize);
+    }, [isInline]);
+
     // Grow, follow the queue's length, or shrink back. A newer request cancels a step still waiting.
     useEffect(() => {
         const resize = window.electron?.setRemoteControlQueueExpansion;
@@ -146,18 +174,34 @@ export const useRemoteQueue = ({ queueLength, pointerInside, isDisplayOnly, isSh
 
         const run = async () => {
             if (!resize) {
-                // Opened in a browser: nothing to grow, the page shows the list as if it had.
+                // Opened in a browser: use inline mode on tall viewports, otherwise show below the card.
+                if (isOpen && window.innerHeight >= REMOTE_QUEUE_INLINE_MIN_HEIGHT) {
+                    setIsInline(true);
+                    setDirection(null);
+                    setLockedCardHeight(null);
+                    setExpansion(null);
+                    return;
+                }
+                setIsInline(false);
                 setDirection(isOpen ? 'down' : null);
+                setLockedCardHeight(isOpen ? REMOTE_WINDOW_HEIGHT - 8 : null);
                 setExpansion(isOpen ? { direction: 'down', height: wantedHeight } : null);
                 return;
             }
 
             if (isOpen) {
+                if (!directionRef.current && (inlineRef.current || window.innerHeight >= REMOTE_QUEUE_INLINE_MIN_HEIGHT)) {
+                    setIsInline(true);
+                    return;
+                }
                 if (!directionRef.current) {
+                    const currentBaseHeight = Math.max(REMOTE_WINDOW_HEIGHT, window.innerHeight);
                     const plan = await resize(wantedHeight, { preview: true });
                     if (cancelled || !plan) return;
-                    // At the window's own height the card sits the same anchored to either side,
-                    // so it does not move now, nor when the window grows on that side.
+                    // Lock the card's pixel height before the window grows so it never stretches
+                    // during open/close animations.
+                    lockedBaseHeightRef.current = currentBaseHeight;
+                    setLockedCardHeight(currentBaseHeight - 8);
                     setDirection(plan.direction);
                     await nextFrame();
                     await nextFrame();
@@ -174,9 +218,10 @@ export const useRemoteQueue = ({ queueLength, pointerInside, isDisplayOnly, isSh
                 };
                 if (directionRef.current === 'up') {
                     let applied: RemoteQueueExpansion | null = null;
+                    const baseHeight = lockedBaseHeightRef.current ?? REMOTE_WINDOW_HEIGHT;
                     await withPageHidden(async () => {
                         applied = await apply();
-                        return applied ? REMOTE_WINDOW_HEIGHT + (applied as RemoteQueueExpansion).height : null;
+                        return applied ? baseHeight + (applied as RemoteQueueExpansion).height : null;
                     });
                     if (!cancelled) setExpansion(applied);
                 } else {
@@ -196,22 +241,35 @@ export const useRemoteQueue = ({ queueLength, pointerInside, isDisplayOnly, isSh
                 return;
             }
 
+            if (inlineRef.current) {
+                setIsInline(false);
+                return;
+            }
             if (!directionRef.current) return;
+            const baseHeight = lockedBaseHeightRef.current ?? REMOTE_WINDOW_HEIGHT;
             setExpansion(null);
-            const shrink = async () => {
-                await resize(null);
-                if (!cancelled) setDirection(null);
-                return REMOTE_WINDOW_HEIGHT;
+            const clearLock = () => {
+                if (!cancelled) {
+                    lockedBaseHeightRef.current = null;
+                    setDirection(null);
+                    setLockedCardHeight(null);
+                }
             };
             // The list folds back into the card first; the page only fades once it is nearly in.
             if (directionRef.current === 'up') {
                 await wait(REMOTE_QUEUE_FOLD_MS - SHIFT_FADE_MS / 2);
                 if (cancelled) return;
-                await withPageHidden(shrink);
+                await withPageHidden(async () => {
+                    await resize(null);
+                    clearLock();
+                    return baseHeight;
+                });
             } else {
                 await wait(REMOTE_QUEUE_FOLD_MS);
                 if (cancelled) return;
-                await shrink();
+                await resize(null);
+                await settleAtHeight(baseHeight);
+                clearLock();
             }
         };
 
@@ -219,7 +277,7 @@ export const useRemoteQueue = ({ queueLength, pointerInside, isDisplayOnly, isSh
         return () => {
             cancelled = true;
         };
-    }, [isOpen, wantedHeight, setExpansion]);
+    }, [isOpen, wantedHeight, setExpansion, setIsInline]);
 
     useEffect(() => {
         if (!isOpen) {
@@ -281,8 +339,10 @@ export const useRemoteQueue = ({ queueLength, pointerInside, isDisplayOnly, isSh
     return {
         isOpen,
         direction,
-        isShown: isOpen && expansion !== null,
+        isShown: isOpen && (isInline || expansion !== null),
+        isInline: isOpen && isInline,
         panelHeight: expansion ? expansion.height - QUEUE_GAP : 0,
+        lockedCardHeight,
         isShifting,
         query,
         setQuery,

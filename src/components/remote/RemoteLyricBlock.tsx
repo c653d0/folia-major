@@ -5,13 +5,14 @@ import type { RemoteLyricLayout } from '../../types/remoteControl';
 import {
     buildRemoteLyricSegments,
     REMOTE_LYRIC_IDLE_MAX_HEIGHT,
+    resolveRemoteLyricBlockHeight,
     resolveRemoteLyricFit,
     resolveRemoteLyricRows,
     resolveRemoteUpcomingFit,
     resolveRemoteUpcomingHeight,
     type RemoteLyricRows,
-    type RemoteLyricSegment,
 } from './remoteLyricText';
+import RemoteTimedLineText, { renderRemoteLyricSegments } from './RemoteTimedLineText';
 import type { RemoteClock } from './useRemoteClock';
 
 // src/components/remote/RemoteLyricBlock.tsx
@@ -22,7 +23,6 @@ import type { RemoteClock } from './useRemoteClock';
 // from the running clock; React only renders when the line changes.
 
 const LARGE_LINE_HEIGHT_PX = 26;
-const WHITESPACE_ONLY = /^\s+$/;
 /** How long a pair takes to leave. */
 const EXIT_SEC = 0.18;
 /** The exit starts on the next frame: the pair is swapped one frame after it has gone. */
@@ -35,80 +35,42 @@ type RemoteLyricLineProps = {
     texts: RemoteLyricRows;
     /** Two pairs are set: the second line keeps to one line, and the next pair has room under it. */
     twoPairs: boolean;
+    fontScale: number;
     clock: RemoteClock;
     lyricOffsetSec: number;
     /** The switch "text shade" with the transparent background: the pieces mark themselves for the shade to cover. */
     shade: boolean;
 };
 
-const renderSegments = (
-    segments: RemoteLyricSegment[],
-    line: Line,
-    setNode?: (index: number, node: HTMLSpanElement | null) => void,
-) => {
-    if (segments.length === 0) {
-        // 只按行计时的歌词：整行都是唱到的颜色。
-        return <span className="remote-lyric__whole">{line.fullText}</span>;
-    }
-
-    return segments.map((segment, index) => {
-        if (!segment.timed && WHITESPACE_ONLY.test(segment.text)) {
-            return <React.Fragment key={index}>{segment.text}</React.Fragment>;
-        }
-        return (
-            <span
-                key={index}
-                ref={setNode ? node => setNode(index, node) : undefined}
-                className={segment.timed ? 'remote-lyric__word' : 'remote-lyric__gap'}
-            >
-                {segment.text}
-            </span>
-        );
-    });
-};
-
 /** One line with what goes under it. Owns its fill, so a line that is leaving keeps the fill it had. */
-const RemoteLyricLine: React.FC<RemoteLyricLineProps> = ({ line, texts, twoPairs, clock, lyricOffsetSec, shade }) => {
+const RemoteLyricLine: React.FC<RemoteLyricLineProps> = ({ line, texts, twoPairs, fontScale, clock, lyricOffsetSec, shade }) => {
     // A large row showing the translation or the romanization has nothing to fill: it is drawn whole.
     const heroText = texts.hero?.text ?? null;
     const segments = useMemo(() => (heroText === null ? buildRemoteLyricSegments(line) : []), [line, heroText]);
-    const nodesRef = useRef<Array<HTMLSpanElement | null>>([]);
     const measureRef = useRef<HTMLDivElement | null>(null);
     const [mainLinesAtLarge, setMainLinesAtLarge] = useState(1);
 
-    // The fit rule needs to know how many lines the lyric takes at the large size: measured once
-    // per line, on a hidden copy with the same pieces and without the two-line cut.
+    // The fit rule needs to know how many lines the lyric takes at the large size: measured on a
+    // hidden copy with the same pieces and without the two-line cut, re-measured on resize or font scale change.
     useLayoutEffect(() => {
-        const height = measureRef.current?.offsetHeight ?? 0;
-        const lines = Math.max(1, Math.round(height / LARGE_LINE_HEIGHT_PX));
-        setMainLinesAtLarge(previous => (previous === lines ? previous : lines));
-    }, [segments, line.fullText, heroText]);
-
-    useEffect(() => {
-        const painted: number[] = [];
-        const paint = () => {
-            const time = clock.getTime() - lyricOffsetSec;
-            segments.forEach((segment, index) => {
-                const node = nodesRef.current[index];
-                if (!node) {
-                    return;
-                }
-
-                const span = segment.endTime - segment.startTime;
-                const fill = segment.timed && span > 0
-                    ? Math.round(Math.max(0, Math.min(1, (time - segment.startTime) / span)) * 1000) / 10
-                    : (time >= segment.startTime ? 100 : 0);
-                if (painted[index] === fill) {
-                    return;
-                }
-                painted[index] = fill;
-                node.style.setProperty('--remote-fill', `${fill}%`);
-            });
+        const node = measureRef.current;
+        if (!node) {
+            return undefined;
+        }
+        const scaledLineHeight = LARGE_LINE_HEIGHT_PX * (fontScale > 0 ? fontScale : 1);
+        const measure = () => {
+            const height = node.offsetHeight;
+            const lines = Math.max(1, Math.round(height / scaledLineHeight));
+            setMainLinesAtLarge(previous => (previous === lines ? previous : lines));
         };
-
-        paint();
-        return clock.subscribe(paint);
-    }, [segments, clock, lyricOffsetSec]);
+        measure();
+        if (typeof ResizeObserver === 'undefined') {
+            return undefined;
+        }
+        const observer = new ResizeObserver(measure);
+        observer.observe(node);
+        return () => observer.disconnect();
+    }, [segments, line.fullText, heroText, fontScale]);
 
     const fit = resolveRemoteLyricFit({
         mainLinesAtLarge,
@@ -116,7 +78,14 @@ const RemoteLyricLine: React.FC<RemoteLyricLineProps> = ({ line, texts, twoPairs
         hasSecond: Boolean(texts.second),
         secondOnOneLine: twoPairs,
     });
-    const upcomingRows = texts.upcoming ? resolveRemoteUpcomingFit(fit, Boolean(texts.upcoming.sub)) : null;
+    const safeScale = fontScale > 0 ? fontScale : 1;
+    const rawUpcoming = texts.upcoming ? resolveRemoteUpcomingFit(fit, Boolean(texts.upcoming.sub)) : null;
+    const scaledFirstHeight = Math.round(resolveRemoteLyricBlockHeight(fit) * safeScale);
+    const scaledUpcomingHeight = rawUpcoming ? Math.round(resolveRemoteUpcomingHeight(rawUpcoming) * safeScale) : 0;
+    // Hide the second pair if scaled font size leaves no room without colliding with the first pair.
+    const upcomingRows = rawUpcoming && scaledFirstHeight + scaledUpcomingHeight <= REMOTE_LYRIC_IDLE_MAX_HEIGHT
+        ? rawUpcoming
+        : null;
 
     // Without the shade the attribute is left out altogether.
     const shadeMark = shade ? '' : undefined;
@@ -124,13 +93,11 @@ const RemoteLyricLine: React.FC<RemoteLyricLineProps> = ({ line, texts, twoPairs
     return (
         <>
             <div ref={measureRef} className="remote-lyric__hero remote-lyric__measure" aria-hidden>
-                {heroText === null ? renderSegments(segments, line) : heroText}
+                {heroText === null ? renderRemoteLyricSegments(segments, line) : heroText}
             </div>
             <div className="remote-lyric__hero" data-size={fit.size} data-kind={texts.hero?.kind} data-remote-shade={shadeMark}>
                 {heroText === null
-                    ? renderSegments(segments, line, (index, node) => {
-                        nodesRef.current[index] = node;
-                    })
+                    ? <RemoteTimedLineText line={line} clock={clock} lyricOffsetSec={lyricOffsetSec} />
                     : <span className="remote-lyric__whole">{heroText}</span>}
             </div>
             {fit.showRomanization && texts.romanization && (
@@ -150,7 +117,7 @@ const RemoteLyricLine: React.FC<RemoteLyricLineProps> = ({ line, texts, twoPairs
                 // Bottom right of the idle block, across from the line being sung. Shown only idle (remote.css).
                 <div
                     className="remote-lyric__upcoming"
-                    style={{ top: REMOTE_LYRIC_IDLE_MAX_HEIGHT - resolveRemoteUpcomingHeight(upcomingRows) }}
+                    style={{ top: Math.max(scaledFirstHeight, REMOTE_LYRIC_IDLE_MAX_HEIGHT - scaledUpcomingHeight) }}
                 >
                     <div className="remote-lyric__upcoming-main" data-remote-shade={shadeMark}>{texts.upcoming.main}</div>
                     {upcomingRows.sub && texts.upcoming.sub && (
@@ -176,6 +143,7 @@ type RemoteLyricBlockProps = {
     subtitleContentMode: SubtitleContentMode;
     /** The rows set on the remote window's settings page. */
     layout: RemoteLyricLayout;
+    fontScale?: number;
     clock: RemoteClock;
     lyricOffsetSec: number;
     reduceMotion: boolean;
@@ -189,6 +157,7 @@ const RemoteLyricBlock: React.FC<RemoteLyricBlockProps> = ({
     isSinging,
     subtitleContentMode,
     layout,
+    fontScale = 1,
     clock,
     lyricOffsetSec,
     reduceMotion,
@@ -252,7 +221,7 @@ const RemoteLyricBlock: React.FC<RemoteLyricBlockProps> = ({
                             transition: { duration: reduceMotion ? 0 : 0.26, ease: [0.2, 0.8, 0.2, 1] },
                         }}
                 >
-                    <RemoteLyricLine line={shown.line} texts={texts} twoPairs={layout.pairs === 2} clock={clock} lyricOffsetSec={lyricOffsetSec} shade={shade} />
+                    <RemoteLyricLine line={shown.line} texts={texts} twoPairs={layout.pairs === 2} fontScale={fontScale} clock={clock} lyricOffsetSec={lyricOffsetSec} shade={shade} />
                 </motion.div>
             )}
         </div>

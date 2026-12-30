@@ -451,6 +451,9 @@ export const SETTING_DESTINATIONS: Readonly<Record<string, SettingDestination>> 
     'global_lyric_timeline_offset_ms': local('a latency measured on this machine\u2019s audio device'),
     'player_is_muted': local('the mute state of a running player, like the volume next to it'),
     'remote_control_lyric_layout': local('a layout of the remote window on this screen'),
+    'remote_lyric_scroll_mode': local('whether the remote window uses multi-line scrolling lyrics on this screen'),
+    'remote_lyric_sub_mode': local('quick sub-lyric override (none/translation/romanization) for the remote window on this screen'),
+    'remote_lyric_font_size': local('lyric font size in px for the remote window on this screen'),
     // 主进程持有的桌面设置。These are the main process's own values: on launch it sends them and
     // setDesktopPreferenceSnapshot writes them over localStorage (stores/useDesktopSettingsStore.ts),
     // so a value written by an import is replaced before the reload that was meant to apply it.

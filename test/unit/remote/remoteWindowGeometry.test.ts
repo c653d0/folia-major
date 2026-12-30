@@ -9,6 +9,7 @@ const {
     isPointOverRemoteControlStrip,
     clampRemoteControlWindowX,
     resolveRemoteControlWindowPosition,
+    resolveRemoteControlWindowSize,
 } = require('../../../electron/remoteControlWindowGeometry.cjs') as typeof import('../../../electron/remoteControlWindowGeometry.cjs');
 
 const windowAt = (x: number, y: number) => ({ x, y, width: REMOTE_CONTROL_WINDOW_WIDTH, height: REMOTE_CONTROL_WINDOW_HEIGHT });
@@ -38,10 +39,36 @@ describe('remote window geometry', () => {
         expect(isPointOverRemoteControlStrip(bounds, { x: 499, y: 380 })).toBe(false);
     });
 
-    it('keeps the strip on the card\'s left when a window manager widens the window', () => {
+    it('keeps the strip fixed at 4 + 174 px when the window is widened', () => {
         const bounds = { x: 0, y: 0, width: 702, height: 184 };
-        expect(isPointOverRemoteControlStrip(bounds, { x: 227, y: 90 })).toBe(true);
-        expect(isPointOverRemoteControlStrip(bounds, { x: 228, y: 90 })).toBe(false);
+        expect(isPointOverRemoteControlStrip(bounds, { x: 177, y: 90 })).toBe(true);
+        expect(isPointOverRemoteControlStrip(bounds, { x: 178, y: 90 })).toBe(false);
+    });
+
+    it('clamps saved window sizes to at least the minimum and able to fit inside one work area', () => {
+        const workAreas = [{ x: 0, y: 0, width: 1920, height: 1040 }];
+        expect(resolveRemoteControlWindowSize(null, workAreas)).toEqual({ width: 602, height: 184 });
+        expect(resolveRemoteControlWindowSize({ width: 400, height: 100 }, workAreas)).toEqual({ width: 602, height: 184 });
+        expect(resolveRemoteControlWindowSize({ width: 720, height: 340 }, workAreas)).toEqual({ width: 720, height: 340 });
+        expect(resolveRemoteControlWindowSize({ width: 3000, height: 2000 }, workAreas)).toEqual({ width: 1920, height: 1040 });
+
+        // Landscape + portrait: never combine max width from one screen with max height from the other.
+        const mixed = [
+            { x: 0, y: 0, width: 1920, height: 1040 },
+            { x: 1920, y: 0, width: 1080, height: 1880 },
+        ];
+        const clampedMixed = resolveRemoteControlWindowSize({ width: 1500, height: 1500 }, mixed);
+        expect(mixed.some(area => clampedMixed.width <= area.width && clampedMixed.height <= area.height)).toBe(true);
+    });
+
+    it('centres a larger fallback window inside the work area without overflowing', () => {
+        const workArea = { x: 0, y: 0, width: 1366, height: 728 };
+        const size = { width: 1200, height: 500 };
+        const pos = getInitialRemoteControlWindowPosition(workArea, size);
+        expect(pos.x).toBeGreaterThanOrEqual(workArea.x);
+        expect(pos.y).toBeGreaterThanOrEqual(workArea.y);
+        expect(pos.x + size.width).toBeLessThanOrEqual(workArea.x + workArea.width);
+        expect(pos.y + size.height).toBeLessThanOrEqual(workArea.y + workArea.height);
     });
 
     it('stops the window at the outer left edge of the screens', () => {
@@ -134,7 +161,7 @@ describe('remote window geometry', () => {
             { x: 0, y: 0, width: 1920, height: 1080 },
         ];
         expect(clampRemoteControlWindowX(windowAt(-260, 100), screens, false)).toBe(-178);
-        expect(clampRemoteControlWindowX({ x: -278, y: 100, width: 702, height: 184 }, screens, false)).toBe(-228);
+        expect(clampRemoteControlWindowX({ x: -278, y: 100, width: 702, height: 184 }, screens, false)).toBe(-178);
     });
 });
 
@@ -190,6 +217,8 @@ describe('remote window queue expansion', () => {
         expect(getRemoteControlWindowBounds(card, up)).toEqual({ x: 600, y: 460, width: 602, height: 524 });
         expect(getRemoteControlWindowBounds(card, down)).toEqual({ x: 600, y: 800, width: 602, height: 524 });
         expect(getRemoteControlWindowBounds(card, null)).toEqual(windowAt(600, 800));
+        expect(getRemoteControlWindowBounds(card, down, { width: 720, height: 320 })).toEqual({ x: 600, y: 800, width: 720, height: 660 });
+        expect(getRemoteControlWindowBounds(card, up, { width: 720, height: 320 })).toEqual({ x: 600, y: 460, width: 720, height: 660 });
         expect(getRemoteControlCardPosition({ x: 600, y: 460 }, up)).toEqual(card);
         expect(getRemoteControlCardPosition({ x: 600, y: 800 }, down)).toEqual(card);
         expect(getRemoteControlCardPosition({ x: 600, y: 800 }, null)).toEqual(card);

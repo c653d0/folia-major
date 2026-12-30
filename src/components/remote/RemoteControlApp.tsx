@@ -7,11 +7,12 @@ import { useReducedMotionFor } from '../../hooks/useReducedMotionFor';
 import { isRemoteExportBusy } from './RemoteExportTab';
 import RemoteKeyRow from './RemoteKeyRow';
 import RemoteLyricBlock from './RemoteLyricBlock';
+import RemoteLyricScrollBlock from './RemoteLyricScrollBlock';
 import RemoteProgressLine from './RemoteProgressLine';
 import RemoteQueue from './RemoteQueue';
 import RemoteSheet from './RemoteSheet';
 import RemoteSongLine, { RemoteCoverFaces, RemoteOutgoingRecede } from './RemoteSongLine';
-import RemoteWindowTools, { type RemoteBackgroundMode } from './RemoteWindowTools';
+import RemoteWindowTools from './RemoteWindowTools';
 import { DEFAULT_REMOTE_LYRIC_LAYOUT, parseRemoteLyricLayout, readRemoteLyricLayout, serializeRemoteLyricLayout } from '../../utils/remoteLyricLayout';
 import {
     REMOTE_DRAG_STYLE,
@@ -25,7 +26,8 @@ import { useRemoteClock } from './useRemoteClock';
 import { useRemoteCoverArt } from './useRemoteCoverArt';
 import { useRemoteExportChoices } from './useRemoteExportChoices';
 import { useRemoteLyricLine } from './useRemoteLyricLine';
-import { useRemoteQueue } from './useRemoteQueue';
+import { useRemoteLyricPrefs } from './useRemoteLyricPrefs';
+import { REMOTE_QUEUE_INLINE_MIN_HEIGHT, useRemoteQueue } from './useRemoteQueue';
 import { useRemoteSheet } from './useRemoteSheet';
 import { useRemoteSleeve } from './useRemoteSleeve';
 import { useRemoteTextShade } from './useRemoteTextShade';
@@ -38,23 +40,14 @@ import './remote.css';
 // divider and the progress bar, and a row of keys. With the pointer in, it lights up what already
 // has a place; a moment after the pointer leaves, the keys go and the line takes their place, and
 // (with the switch "expand cover" on) the card turns into a sleeve: the cover large on the left,
-// the song and the line on the right. The queue key grows the window down or up, wherever the
-// screen has room, to show the play queue. This file holds the window's state and puts the parts together.
+// the song and the line on the right. The queue key grows the window down or up (or shows inline
+// inside a tall card) to show the play queue. This file puts the parts together.
 
 const REMOTE_CONTROL_DOCUMENT_TITLE = 'Folia Remote';
-const REMOTE_BACKGROUND_MODE_STORAGE_KEY = 'remote_background_mode';
 /** What the pointer lit stays lit this long after the pointer leaves. */
 const LIT_LINGER_MS = 800;
-
-const readStoredBackgroundMode = (): RemoteBackgroundMode => {
-    if (typeof window !== 'undefined') {
-        const stored = window.localStorage.getItem(REMOTE_BACKGROUND_MODE_STORAGE_KEY);
-        if (stored === 'cover' || stored === 'transparent' || stored === 'default') {
-            return stored;
-        }
-    }
-    return 'default';
-};
+/** Beyond compact height, skip expanding the 176x176 idle cover sleeve so tall cards never show a half-empty strip. */
+const SLEEVE_MAX_CARD_HEIGHT = 200;
 
 const RemoteControlApp: React.FC = () => {
     const { t } = useTranslation();
@@ -64,7 +57,9 @@ const RemoteControlApp: React.FC = () => {
     const pointerInside = useRemotePointerInside(presentation.clickThrough);
     const pointerLingers = useLingering(pointerInside, LIT_LINGER_MS);
     const [hasKeyboardFocus, setHasKeyboardFocus] = useState(false);
-    const [backgroundMode, setBackgroundMode] = useState<RemoteBackgroundMode>(readStoredBackgroundMode);
+    const [isTallWindow, setIsTallWindow] = useState(() => (
+        typeof window !== 'undefined' && window.innerHeight > SLEEVE_MAX_CARD_HEIGHT
+    ));
     const choices = useRemoteExportChoices();
     const cardRef = useRef<HTMLDivElement | null>(null);
     const stageRef = useRef<HTMLDivElement | null>(null);
@@ -90,6 +85,12 @@ const RemoteControlApp: React.FC = () => {
     // Every snapshot is a new object: the rows keep their identity until they change.
     const lyricLayoutKey = serializeRemoteLyricLayout(readRemoteLyricLayout(snapshot.remoteLyricLayout));
     const lyricLayout = useMemo(() => parseRemoteLyricLayout(lyricLayoutKey) ?? DEFAULT_REMOTE_LYRIC_LAYOUT, [lyricLayoutKey]);
+    const prefs = useRemoteLyricPrefs({
+        lyricLayout,
+        lyricLayoutKey,
+        subtitleContentMode: snapshot.subtitleContentMode,
+        snapshotUpdatedAt: snapshot.updatedAt,
+    });
     const lyric = useRemoteLyricLine(snapshot.hasTrack ? snapshot.lyrics : null, clock, lyricOffsetSec);
     const handoff = useRemoteTrackHandoff({ snapshot, title, artist, isPlaying });
     // Past the audio crossover the outgoing song's line has receded: the stage turns to the incoming
@@ -116,13 +117,26 @@ const RemoteControlApp: React.FC = () => {
         isDisplayOnly,
         isSheetOpen: sheet.isOpen,
     });
+    useEffect(() => {
+        if (queue.direction !== null) {
+            return undefined;
+        }
+        const updateTall = () => {
+            const tall = window.innerHeight > SLEEVE_MAX_CARD_HEIGHT;
+            setIsTallWindow(previous => (previous === tall ? previous : tall));
+        };
+        updateTall();
+        window.addEventListener('resize', updateTall);
+        return () => window.removeEventListener('resize', updateTall);
+    }, [queue.direction]);
+
     // An open sheet is the card in use too: it stands where the sleeve's song and line would be.
     // So is an open queue: it hangs off the card in use.
     const isIdle = useRemoteSleeve(!isLit && !sheet.isOpen && !queue.isOpen, reduceMotion, cardRef);
-    // Idle puts the line where the keys were; the switch "expand cover" decides whether it also opens the sleeve.
-    const isSleeve = isIdle && presentation.expandCover;
+    // Idle puts the line where the keys were; expand the square cover sleeve only at compact height.
+    const isSleeve = isIdle && presentation.expandCover && !isTallWindow;
     // The switch "text shade", off by default: without it the idle type stands on what is behind the window with only its thin shadow.
-    const hasTextShade = backgroundMode === 'transparent' && presentation.textShade;
+    const hasTextShade = prefs.backgroundMode === 'transparent' && presentation.textShade;
     useRemoteTextShade(hasTextShade, stageRef, textShadeRef, isSleeve);
 
     useEffect(() => {
@@ -131,10 +145,6 @@ const RemoteControlApp: React.FC = () => {
         document.body.style.overflow = 'visible';
         document.title = REMOTE_CONTROL_DOCUMENT_TITLE;
     }, []);
-
-    useEffect(() => {
-        window.localStorage.setItem(REMOTE_BACKGROUND_MODE_STORAGE_KEY, backgroundMode);
-    }, [backgroundMode]);
 
     // A focused control that leaves with the sheet or the queue sends no blur; without this the window would stay lit.
     useEffect(() => {
@@ -148,16 +158,44 @@ const RemoteControlApp: React.FC = () => {
         sendRemoteCommand({ type: direction === 'prev' ? 'previous' : 'next' });
     };
 
+    const handleScrollSeek = (time: number) => {
+        clock.previewSeek(time);
+        clock.releaseSeek();
+        sendRemoteCommand({ type: 'seek', time });
+    };
+
+    // Inline queue and "more" sheet share the card interior on tall windows: keep them mutually exclusive.
+    const handleToggleSheet = () => {
+        if (!sheet.isOpen && queue.isInline) {
+            queue.close();
+        }
+        sheet.toggle();
+    };
+    const handleToggleQueue = () => {
+        if (!queue.isOpen && sheet.isOpen && window.innerHeight >= REMOTE_QUEUE_INLINE_MIN_HEIGHT) {
+            sheet.close();
+        }
+        queue.toggle();
+    };
+
     return (
         <main
             className="remote-window"
+            style={{
+                '--remote-lyric-scale': String(prefs.fontScale),
+                ...(queue.lockedCardHeight !== null
+                    ? { '--remote-locked-card-height': `${queue.lockedCardHeight}px` }
+                    : {}),
+            } as React.CSSProperties}
             data-theme={snapshot.isDaylight ? 'light' : 'dark'}
-            data-bg={backgroundMode}
+            data-bg={prefs.backgroundMode}
             data-lit={isLit && !isIdle}
             data-idle={isIdle}
             data-sleeve={isSleeve}
             data-paused={snapshot.hasTrack && !isPlaying}
             data-sheet={sheet.isOpen}
+            data-scroll={prefs.isScrollMode}
+            data-queue-inline={queue.isInline}
             data-notitle={presentation.hideTitlebar || isDisplayOnly}
             data-queue={queue.direction ?? undefined}
             data-shifting={queue.isShifting}
@@ -166,7 +204,7 @@ const RemoteControlApp: React.FC = () => {
         >
             <div ref={cardRef} className="remote-card">
                 <div className="remote-paper">
-                    {backgroundMode === 'cover' && (
+                    {prefs.backgroundMode === 'cover' && (
                         <>
                             <RemoteCoverFaces handoff={handoff} imageClassName="remote-wash" reduceMotion={reduceMotion} />
                             <div className="remote-wash-shade" />
@@ -176,22 +214,42 @@ const RemoteControlApp: React.FC = () => {
 
                 <div className="remote-face" style={REMOTE_DRAG_STYLE}>
                     {hasTextShade && <div ref={textShadeRef} className="remote-cloud" data-empty="true" />}
-                    {backgroundMode === 'transparent' && <div className="remote-glass" />}
+                    {prefs.backgroundMode === 'transparent' && <div className="remote-glass" />}
 
                     <div ref={stageRef} className="remote-stage" aria-hidden={sheet.isOpen}>
-                        <RemoteSongLine mode={shownLine ? 'line' : 'card'} handoff={handoff} reduceMotion={reduceMotion} shade={hasTextShade} />
+                        <RemoteSongLine mode={(shownLine || queue.isInline) ? 'line' : 'card'} handoff={handoff} reduceMotion={reduceMotion} shade={hasTextShade} />
                         <RemoteOutgoingRecede handoff={handoff} reduceMotion={reduceMotion}>
-                            <RemoteLyricBlock
-                                line={shownLine}
-                                nextLine={lyricGivesWay ? null : lyric.nextLine}
-                                isSinging={lyric.isSinging}
-                                subtitleContentMode={snapshot.subtitleContentMode}
-                                layout={lyricLayout}
-                                clock={clock}
-                                lyricOffsetSec={lyricOffsetSec}
-                                reduceMotion={reduceMotion}
-                                shade={hasTextShade}
-                            />
+                            {prefs.isScrollMode ? (
+                                <RemoteLyricScrollBlock
+                                    trackKey={snapshot.trackKey}
+                                    lyrics={snapshot.hasTrack ? snapshot.lyrics : null}
+                                    line={shownLine}
+                                    isSinging={lyric.isSinging}
+                                    subMode={prefs.effectiveSubMode}
+                                    fallbackToRomanization={prefs.autoBothFallback}
+                                    fontScale={prefs.fontScale}
+                                    clock={clock}
+                                    lyricOffsetSec={lyricOffsetSec}
+                                    reduceMotion={reduceMotion}
+                                    shade={hasTextShade}
+                                    onSeek={primaryDisabled || isDisplayOnly || sheet.isOpen || queue.isInline
+                                        ? undefined
+                                        : handleScrollSeek}
+                                />
+                            ) : (
+                                <RemoteLyricBlock
+                                    line={shownLine}
+                                    nextLine={lyricGivesWay ? null : lyric.nextLine}
+                                    isSinging={lyric.isSinging}
+                                    subtitleContentMode={snapshot.subtitleContentMode}
+                                    layout={prefs.effectiveLyricLayout}
+                                    fontScale={prefs.fontScale}
+                                    clock={clock}
+                                    lyricOffsetSec={lyricOffsetSec}
+                                    reduceMotion={reduceMotion}
+                                    shade={hasTextShade}
+                                />
+                            )}
                         </RemoteOutgoingRecede>
                     </div>
 
@@ -209,14 +267,33 @@ const RemoteControlApp: React.FC = () => {
                                 onClose={sheet.close}
                             />
                         )}
+                        {!sheet.isOpen && queue.isInline && (
+                            <RemoteQueue
+                                key="queue-inline"
+                                inline
+                                items={snapshot.queue ?? []}
+                                currentKey={snapshot.trackKey}
+                                playingKey={snapshot.queuePlayingKey ?? null}
+                                readOnly={Boolean(snapshot.queueReadOnly)}
+                                disabled={snapshot.controlsDisabled}
+                                query={queue.query}
+                                onQueryChange={queue.setQuery}
+                                reduceMotion={reduceMotion}
+                            />
+                        )}
                     </AnimatePresence>
 
                     <RemoteWindowTools
-                        backgroundMode={backgroundMode}
+                        backgroundMode={prefs.backgroundMode}
                         alwaysOnTopSupported={presentation.alwaysOnTopSupported}
-                        onCycleBackgroundMode={() => setBackgroundMode(previous => (
-                            previous === 'default' ? 'cover' : previous === 'cover' ? 'transparent' : 'default'
-                        ))}
+                        hideLyricTools={sheet.isOpen}
+                        isScrollMode={prefs.isScrollMode}
+                        subLyricMode={prefs.effectiveSubMode}
+                        fontSizePx={prefs.fontSizePx}
+                        onToggleScrollMode={prefs.toggleScrollMode}
+                        onCycleSubLyricMode={prefs.cycleSubLyricMode}
+                        onStepFontSize={prefs.stepFontSize}
+                        onCycleBackgroundMode={prefs.cycleBackgroundMode}
                     />
 
                     <RemoteProgressLine
@@ -236,8 +313,8 @@ const RemoteControlApp: React.FC = () => {
                             isSheetOpen={sheet.isOpen}
                             isQueueOpen={queue.isOpen}
                             isExportBusy={exportBusy}
-                            onToggleSheet={sheet.toggle}
-                            onToggleQueue={queue.toggle}
+                            onToggleSheet={handleToggleSheet}
+                            onToggleQueue={handleToggleQueue}
                             onNavigate={navigateTrack}
                         />
                     )}
@@ -247,7 +324,7 @@ const RemoteControlApp: React.FC = () => {
             </div>
 
             <AnimatePresence>
-                {queue.isShown && queue.direction && (
+                {!queue.isInline && queue.isShown && queue.direction && (
                     <RemoteQueue
                         key="queue"
                         direction={queue.direction}
